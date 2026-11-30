@@ -1,0 +1,4 @@
+{
+  "globs": ["**/*.md"],
+  "ignores": ["src/**", "node_modules/**", ".obsidian/**"]
+}
