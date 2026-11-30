@@ -1,0 +1,11 @@
+.DS_Store
+# Obsidian: per-device UI state
+.obsidian/workspace*.json
+.obsidian/cache
+# Build output
+src/ios/build/
+src/ios/*.xcodeproj
+src/ios/BadmintonTrainer/Info.plist
+.build/
+*.docx#
+~$*.docx
