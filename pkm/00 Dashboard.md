@@ -11,7 +11,7 @@
 | Спеціальність | F2 (121) «Інженерія програмного забезпечення» |
 | Освітній рівень | Бакалавр |
 | Робоча назва теми | Проєктування та розробка мобільної платформи для тренувань з бадмінтону з аналізом рухів спортсмена методами комп'ютерного зору та хмарним сервісом синхронізації й аналітики |
-| Git-репозиторій | `[посилання на GitHub F2-diploma-project]` |
+| Git-репозиторій | <https://github.com/serskurtul/F2-diploma-project> |
 
 ## Навігація
 
@@ -33,9 +33,10 @@
 | Вступ (науковий апарат) | Розділ ПЗ | Done | `docs/0_intro.md` |
 | Розділ 1. Аналіз предметної області | Розділ ПЗ | Done | `docs/1_analysis.md`, `F2_Diploma_Chapter1_Скурт.docx` |
 | SRS (ISO/IEC/IEEE 29148) | Специфікація | Done | `docs/srs.md` |
-| Розділ 2. Проєктування | Розділ ПЗ | In Progress | `docs/2_design.md`, `F2_Diploma_Chapters1-2_Скурт.docx` |
+| Розділ 2. Проєктування | Розділ ПЗ | Done | `docs/2_design.md`, `F2_Diploma_Chapters1-2_Скурт.docx` |
 | ADR | Архітектурні рішення | Done | `docs/adr/` |
-| API-контракт | OpenAPI 3.0 | To Do | `docs/api/openapi.yaml` |
+| API-контракт | OpenAPI 3.0 | Done | `docs/api/openapi.yaml` |
+| Діаграма Use Case | UML (StarUML) | To Do | `docs/uml/use-cases.md` → `docs/img/use-cases.png` |
 | Розділ 3. Реалізація | Розділ ПЗ | To Do | `docs/3_implementation.md` |
 | Наукова стаття / тези | Апробація | To Do | — |
 | Звіт інструментального аудиту | Аудит якості | To Do | — |
