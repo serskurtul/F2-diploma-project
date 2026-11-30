@@ -40,9 +40,9 @@
 | Категорія | Технології |
 |---|---|
 | Мови програмування | Swift 6 (клієнт, сервер, спільне ядро), Python 3 (дослідницькі інструменти) |
-| Архітектурні патерни | Clean Architecture, модульний моноліт, Repository, Dependency Injection, асинхронна черга завдань, Transactional Outbox, ідемпотентні операції |
+| Архітектурні патерни | Clean Architecture, модульний моноліт, Repository, Dependency Injection, асинхронна черга завдань у PostgreSQL (`SKIP LOCKED`), ідемпотентні операції |
 | Фреймворки | SwiftUI, AVFoundation, Apple Vision (клієнт); Vapor 4, Fluent (сервер); MediaPipe (дослідження) |
-| Бази даних та сховища | PostgreSQL 16, Redis 7 (черга, обмеження частоти), MinIO / S3 (треки пози), локальні JSON-файли (клієнт) |
+| Бази даних та сховища | PostgreSQL 17 (дані та черга завдань), Redis 7 (обмеження частоти), MinIO / S3 (треки пози), локальні JSON-файли (клієнт) |
 | Інтерфейси | REST / HTTPS, OpenAPI 3.0, JWT (RFC 7519), OIDC |
 | DevOps та якість | Git, GitHub Actions, Docker, Docker Compose, XCTest / swift-testing, k6, Trivy, markdownlint |
 | Спостережуваність | OpenTelemetry, Prometheus, Grafana |

@@ -31,7 +31,7 @@
 
 ## Decision
 
-Обрано варіант **A: Swift 6 + Vapor 4**. Вирішальний критерій — єдина реалізація алгоритмів аналізу для клієнта і сервера ([SRS-NFR-PORT-01](../srs.md#srs-nfr-port-01)): результат серверного аналізу треку збігається з клієнтським за побудовою, а не за результатами порівняльних тестів. Продуктивність компільованого коду на SwiftNIO достатня для 200 RPS на 2 vCPU; черга реалізується на Redis Streams, база — PostgreSQL через Fluent.
+Обрано варіант **A: Swift 6 + Vapor 4**. Вирішальний критерій — єдина реалізація алгоритмів аналізу для клієнта і сервера ([SRS-NFR-PORT-01](../srs.md#srs-nfr-port-01)): результат серверного аналізу треку збігається з клієнтським за побудовою, а не за результатами порівняльних тестів. Продуктивність компільованого коду на SwiftNIO достатня для 200 RPS на 2 vCPU; база — PostgreSQL через Fluent, черга завдань — таблиця PostgreSQL ([ADR-003](0003-async-processing.md)).
 
 ## Consequences
 
@@ -52,4 +52,4 @@
 ## Пов'язані рішення
 
 - [ADR-002](0002-pose-estimation-engine.md): рушій оцінки пози (Apple Vision 2D на iOS, MediaPipe — кандидат для Android).
-- [ADR-003](0003-async-processing.md): асинхронна обробка через Redis Streams і Transactional Outbox замість Kafka / RabbitMQ.
+- [ADR-003](0003-async-processing.md): асинхронна обробка через чергу завдань у PostgreSQL (`FOR UPDATE SKIP LOCKED`) замість Redis Streams, RabbitMQ і Kafka.

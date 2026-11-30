@@ -1,6 +1,6 @@
 # РОЗДІЛ 2. ОБҐРУНТУВАННЯ АРХІТЕКТУРНИХ РІШЕНЬ ТА ПРОЄКТУВАННЯ СИСТЕМИ
 
-Вимоги до системи зафіксовано у специфікації [srs.md](srs.md); архітектурні рішення — у каталозі [adr/](adr/).
+Вимоги до системи зафіксовано у специфікації [srs.md](srs.md), архітектурні рішення — у каталозі [adr/](adr/), API-контракт — у файлі [api/openapi.yaml](api/openapi.yaml).
 
 ## 2.1. Обґрунтування архітектурного стилю та патернів проєктування
 
@@ -10,7 +10,7 @@
 |---|---|
 | [ADR-001](adr/0001-choice-of-technology.md) | Серверний стек Swift 6 + Vapor 4 зі спільним ядром `TrainerCore` |
 | [ADR-002](adr/0002-pose-estimation-engine.md) | Apple Vision 2D на iOS, абстракція `BodyJoints`; MediaPipe — кандидат для Android |
-| [ADR-003](adr/0003-async-processing.md) | Redis Streams + Transactional Outbox для асинхронного аналізу |
+| [ADR-003](adr/0003-async-processing.md) | Черга завдань аналізу в таблиці PostgreSQL (`FOR UPDATE SKIP LOCKED`) |
 
 ## 2.2. Контекстне та контейнерне моделювання системи (C4 Model: Levels 1–2)
 
@@ -41,35 +41,40 @@ C4Container
     title Рівень 2. Containers — Badminton Trainer
     Person(athlete, "Спортсмен")
     Person(coach, "Тренер")
+    System_Boundary(b, "Badminton Trainer") {
+        ContainerDb(local, "Локальне сховище", "JSON-файли, .pose", "Історія, результати аналізу, треки пози")
+        Container(ios, "Мобільний клієнт", "Swift 6, SwiftUI, Apple Vision, TrainerCore", "Тренування, асистенти, відеоаналіз на пристрої, офлайн-черга")
+        Container(proxy, "Reverse proxy", "nginx", "TLS, маршрутизація /v1, ліміт тіла 10 МБ")
+        ContainerDb(s3, "Об'єктне сховище", "MinIO, S3 API", "Треки пози")
+        Container(api, "API", "Swift 6, Vapor 4", "Модульний моноліт: auth, coaching, sync, pose tracks, feedback, content, admin")
+        ContainerDb(redis, "Redis", "Redis 7", "Лічильники обмеження частоти")
+        Container(worker, "Analysis worker", "Swift 6, TrainerCore", "Аналіз треків пози з черги")
+        ContainerDb(pg, "База даних", "PostgreSQL 17", "Дані та черга analysis_jobs")
+        Container(obs, "Observability", "Prometheus, Grafana, Jaeger", "Метрики, трасування")
+    }
     System_Ext(apple, "Sign in with Apple", "OIDC")
     System_Ext(llm, "LLM-провайдер", "HTTPS API")
-    System_Boundary(b, "Badminton Trainer") {
-        Container(ios, "Мобільний клієнт", "Swift 6, SwiftUI, Apple Vision, TrainerCore", "Тренування, асистенти, відеоаналіз на пристрої, черга синхронізації")
-        ContainerDb(local, "Локальне сховище", "JSON-файли, .pose", "Історія, результати аналізу, треки пози, черга вивантаження")
-        Container(proxy, "Reverse proxy", "Caddy 2", "TLS-термінація, маршрутизація, ліміт тіла запиту")
-        Container(api, "API", "Swift 6, Vapor 4", "Модульний моноліт: identity, content, coaching, sync, feedback, account")
-        Container(worker, "Analysis worker", "Swift 6, TrainerCore", "Аналіз треків пози, генерація LLM-фідбеку")
-        ContainerDb(pg, "База даних", "PostgreSQL 16", "Користувачі, групи, призначення, сесії, результати, outbox")
-        ContainerDb(redis, "Redis", "Redis 7", "Потік завдань, лічильники rate limit, кеш ідемпотентності")
-        ContainerDb(s3, "Об'єктне сховище", "MinIO, S3 API", "Треки пози")
-        Container(obs, "Observability", "OTel Collector, Prometheus, Grafana", "Метрики, трасування, дашборди")
-    }
     Rel(athlete, ios, "Використовує")
     Rel(coach, ios, "Використовує")
-    Rel(ios, local, "Читання і запис", "File I/O")
-    Rel(ios, proxy, "API-запити; вивантаження треку", "REST / HTTPS, JWT Bearer; HTTPS PUT, pre-signed URL")
-    Rel(proxy, api, "Проксування /api", "HTTP/1.1")
-    Rel(proxy, s3, "Проксування /objects", "HTTP, S3 API")
-    Rel(api, pg, "Запити, транзакції", "SQL / TCP, TLS")
-    Rel(api, redis, "XADD, INCR, SET NX", "RESP / TCP")
-    Rel(api, s3, "HEAD, DELETE об'єкта", "S3 API / HTTP")
-    Rel(api, apple, "Ключі підпису", "HTTPS, JWKS")
-    Rel(worker, redis, "XREADGROUP, XACK", "RESP / TCP")
-    Rel(worker, s3, "GET треку", "S3 API / HTTP")
-    Rel(worker, pg, "Запис результатів", "SQL / TCP, TLS")
-    Rel(worker, llm, "Запит фідбеку", "HTTPS, JSON")
-    Rel(api, obs, "Метрики і трасування", "OTLP / gRPC")
-    Rel(worker, obs, "Метрики і трасування", "OTLP / gRPC")
+    Rel(ios, local, "File I/O")
+    Rel(ios, proxy, "REST / HTTPS, JWT")
+    Rel(ios, s3, "PUT за pre-signed URL", "HTTPS")
+    Rel(proxy, api, "HTTP")
+    Rel(api, s3, "HEAD, DELETE", "S3 API")
+    Rel(api, redis, "INCR", "RESP")
+    Rel(api, pg, "SQL; INSERT job", "TCP")
+    Rel(worker, pg, "SKIP LOCKED; результат", "SQL")
+    Rel(worker, s3, "GET треку", "S3 API")
+    Rel(api, obs, "OTLP; /metrics")
+    Rel(api, apple, "JWKS", "HTTPS")
+    Rel(api, llm, "Фідбек", "HTTPS")
+    UpdateRelStyle(api, redis, $offsetY="-25")
+    UpdateRelStyle(worker, s3, $offsetX="40", $offsetY="40")
+    UpdateRelStyle(worker, pg, $offsetX="-60", $offsetY="-40")
+    UpdateRelStyle(api, obs, $offsetX="10", $offsetY="60")
+    UpdateRelStyle(api, apple, $offsetX="-40", $offsetY="60")
+    UpdateRelStyle(api, llm, $offsetX="20", $offsetY="80")
+    UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
 ```
 
 **Опис контейнерів і трасування вимог.**
@@ -78,15 +83,15 @@ C4Container
 |---|---|---|
 | Мобільний клієнт | Виконання тренувань, асистенти, аналіз на пристрої, офлайн-черга синхронізації | [SRS-FUN-04…09](srs.md#srs-fun-04), [SRS-NFR-OFF-01](srs.md#srs-nfr-off-01), [SRS-NFR-REL-03](srs.md#srs-nfr-rel-03), [ADR-002](adr/0002-pose-estimation-engine.md) |
 | Локальне сховище | Первинне джерело даних клієнта; відео не зберігається після аналізу | [SRS-FUN-09](srs.md#srs-fun-09), [SRS-NFR-PRIV-01](srs.md#srs-nfr-priv-01) |
-| Reverse proxy | TLS 1.2+, обмеження тіла запиту 10 МБ, маршрутизація `/api/*` і `/objects/*` | [SRS-NFR-SEC-03](srs.md#srs-nfr-sec-03), [SRS-NFR-DATA-01](srs.md#srs-nfr-data-01) |
-| API | Автентифікація, RBAC, контент, тренер–спортсмен, синхронізація, постановка завдань через outbox | [SRS-FUN-01…03](srs.md#srs-fun-01), [SRS-FUN-10…19](srs.md#srs-fun-10), [SRS-FUN-22, 23](srs.md#srs-fun-22), [ADR-001](adr/0001-choice-of-technology.md) |
-| Analysis worker | Повторний аналіз треку ядром `TrainerCore`, LLM-фідбек, повтори та dead letter | [SRS-FUN-20, 21](srs.md#srs-fun-20), [SRS-NFR-REL-04](srs.md#srs-nfr-rel-04), [ADR-003](adr/0003-async-processing.md) |
-| PostgreSQL | Транзакційні дані та таблиця outbox | [SRS-NFR-REL-02](srs.md#srs-nfr-rel-02) |
-| Redis | Потік `analysis-jobs`, лічильники rate limit, ключі ідемпотентності (TTL 24 год) | [SRS-NFR-SEC-04](srs.md#srs-nfr-sec-04), [SRS-NFR-REL-05](srs.md#srs-nfr-rel-05) |
-| Об'єктне сховище | Треки пози; доступ лише за pre-signed URL або обліковими даними сервісів | [SRS-FUN-18](srs.md#srs-fun-18) |
-| Observability | Метрики Prometheus, трасування OpenTelemetry, дашборди p95 і доступності | [SRS-NFR-OPS-01](srs.md#srs-nfr-ops-01), [SRS-NFR-REL-01](srs.md#srs-nfr-rel-01) |
+| Reverse proxy | TLS 1.2+, обмеження тіла запиту 10 МБ, маршрутизація `/v1/*`; `/metrics` назовні не публікується | [SRS-NFR-SEC-03](srs.md#srs-nfr-sec-03), [SRS-NFR-DATA-01](srs.md#srs-nfr-data-01) |
+| API | Автентифікація, RBAC, контент, тренер–спортсмен, синхронізація, постановка завдань аналізу, LLM-фідбек | [SRS-FUN-01…03](srs.md#srs-fun-01), [SRS-FUN-10…19](srs.md#srs-fun-10), [SRS-FUN-21…23](srs.md#srs-fun-21), [ADR-001](adr/0001-choice-of-technology.md) |
+| Analysis worker | Повторний аналіз треку ядром `TrainerCore`, повтори з експоненційною затримкою | [SRS-FUN-20](srs.md#srs-fun-20), [SRS-NFR-REL-04](srs.md#srs-nfr-rel-04), [ADR-003](adr/0003-async-processing.md) |
+| PostgreSQL | Транзакційні дані та черга `analysis_jobs` | [SRS-NFR-REL-02](srs.md#srs-nfr-rel-02), [ADR-003](adr/0003-async-processing.md) |
+| Redis | Лічильники обмеження частоти (фіксоване вікно) | [SRS-NFR-SEC-04](srs.md#srs-nfr-sec-04) |
+| Об'єктне сховище | Треки пози; доступ клієнта лише за pre-signed URL (10 хв) | [SRS-FUN-18](srs.md#srs-fun-18), [SRS-NFR-SEC-03](srs.md#srs-nfr-sec-03) |
+| Observability | Метрики Prometheus, трасування OpenTelemetry (Jaeger), дашборди Grafana | [SRS-NFR-OPS-01](srs.md#srs-nfr-ops-01), [SRS-NFR-REL-01](srs.md#srs-nfr-rel-01) |
 
-Кожен серверний контейнер розгортається окремим сервісом Docker Compose. Мобільний клієнт і локальне сховище працюють на пристрої користувача.
+API і worker — це один бінарний файл із командами `serve` і `worker`, розгорнутий двома сервісами Docker Compose; їхня кількість реплік задається незалежно ([SRS-NFR-SCAL-01](srs.md#srs-nfr-scal-01)). LLM-фідбек генерується синхронно в межах запиту `POST /v1/feedback` з тайм-аутом 15 с ([SRS-NFR-PERF-04](srs.md#srs-nfr-perf-04)); асинхронно обробляється лише аналіз треку пози.
 
 ## 2.3. Компонентне моделювання та опис серверного ядра (C4 Model: Level 3)
 
@@ -97,57 +102,396 @@ C4Component
     title Рівень 3. Components — контейнер API
     Container(ios, "Мобільний клієнт", "Swift, SwiftUI")
     ContainerDb(pg, "PostgreSQL", "SQL")
-    ContainerDb(redis, "Redis", "Streams, лічильники")
+    ContainerDb(redis, "Redis", "Лічильники")
     ContainerDb(s3, "MinIO", "S3 API")
     System_Ext(apple, "Sign in with Apple", "JWKS")
+    System_Ext(llm, "LLM-провайдер", "HTTPS")
     Container_Boundary(api, "API (Vapor 4)") {
-        Component(mw, "Middleware pipeline", "Vapor Middleware", "Tracing, Error, RateLimit, JWTAuthenticator")
-        Component(guard, "RoleGuard + AccessPolicy", "Middleware, сервіс", "Перевірка ролі та власника об'єкта")
-        Component(ctrl, "Controllers", "RouteCollection", "Auth, Content, Coaching, Sync, Analysis, Feedback, Account; валідація DTO")
-        Component(identity, "IdentityService", "Swift", "Вхід через OIDC, видача та ротація токенів")
-        Component(coaching, "CoachingService", "Swift", "Групи, запрошення, призначення, зведення")
-        Component(sync, "SyncService", "Swift", "Ідемпотентне приймання пакетів сесій")
-        Component(analysis, "AnalysisService", "Swift", "Pre-signed URL, підтвердження вивантаження, постановка завдань")
-        Component(ports, "Repository ports", "Swift protocols", "Абстракції доступу до даних і інфраструктури")
-        Component(repos, "Fluent repositories", "Fluent, PostgresKit", "Реалізації портів даних")
-        Component(adapters, "Infrastructure adapters", "RediStack, Soto S3, JWTKit", "IdempotencyStore, S3Presigner, AppleJWKSVerifier")
-        Component(relay, "OutboxRelay", "Scheduled job", "Публікація outbox у потік analysis-jobs")
+        Component(mw, "Middleware pipeline", "Vapor Middleware", "RequestId, Tracing, Error, RateLimit, JWTAuthenticator")
+        Component(guard, "RoleGuard", "Middleware", "Перевірка ролі на групі маршрутів")
+        Component(ctrl, "Controllers", "RouteCollection", "Auth, Me, Links, Plans, Assignments, Sync, PoseTracks, Feedback, Content, Admin; валідація DTO")
+        Component(identity, "AuthService", "Swift", "Перевірка Apple identity token, видача та ротація токенів")
+        Component(coaching, "CoachingService", "Swift", "Запрошення, зв'язки, плани (SessionBuilder), призначення")
+        Component(sync, "SyncService", "Swift", "PUT записів з ревізіями та contentHash")
+        Component(tracks, "PoseTrackService", "Swift", "Реєстрація треку, pre-signed URL, підтвердження, постановка завдання")
+        Component(feedback, "FeedbackService", "Swift", "Промпт з метрик, ліміти витрат, кеш відповіді")
+        Component(ports, "Порти", "Swift protocols", "ObjectStorage, LLMProvider, RateLimiter, IdempotencyStore, AppleKeySource")
+        Component(models, "Fluent models", "Fluent, PostgresKit", "Моделі та міграції; запити з фільтром за власником")
+        Component(adapters, "Infrastructure adapters", "RediStack, SigV4, JWTKit, AsyncHTTPClient", "S3Storage, AnthropicProvider / RulesProvider, RedisRateLimiter, AppleJWKS")
     }
     Rel(ios, mw, "REST / HTTPS", "JWT Bearer")
-    Rel(mw, guard, "Автентифікований запит", "Request.auth")
+    Rel(mw, guard, "Автентифікований запит", "req.auth")
     Rel(guard, ctrl, "Дозволений запит", "in-process")
-    Rel(ctrl, identity, "Виклик", "protocol, DI")
-    Rel(ctrl, coaching, "Виклик", "protocol, DI")
-    Rel(ctrl, sync, "Виклик", "protocol, DI")
-    Rel(ctrl, analysis, "Виклик", "protocol, DI")
+    Rel(ctrl, identity, "Виклик", "DI")
+    Rel(ctrl, coaching, "Виклик", "DI")
+    Rel(ctrl, sync, "Виклик", "DI")
+    Rel(ctrl, tracks, "Виклик", "DI")
+    Rel(ctrl, feedback, "Виклик", "DI")
     Rel(identity, ports, "Залежить від абстракцій")
-    Rel(coaching, ports, "Залежить від абстракцій")
-    Rel(sync, ports, "Залежить від абстракцій")
-    Rel(analysis, ports, "Залежить від абстракцій")
-    Rel(repos, ports, "Реалізує")
+    Rel(tracks, ports, "Залежить від абстракцій")
+    Rel(feedback, ports, "Залежить від абстракцій")
+    Rel(coaching, models, "Транзакції")
+    Rel(sync, models, "Транзакції")
+    Rel(tracks, models, "Трек + analysis_jobs в одній транзакції")
     Rel(adapters, ports, "Реалізує")
-    Rel(repos, pg, "SQL", "TCP")
+    Rel(models, pg, "SQL", "TCP")
     Rel(adapters, redis, "RESP", "TCP")
-    Rel(adapters, s3, "S3 API", "HTTP")
+    Rel(adapters, s3, "S3 API", "HTTP, SigV4")
     Rel(adapters, apple, "JWKS", "HTTPS")
-    Rel(relay, pg, "SELECT … FOR UPDATE SKIP LOCKED", "SQL")
-    Rel(relay, redis, "XADD", "RESP")
+    Rel(adapters, llm, "Messages API", "HTTPS")
 ```
 
 **Опис компонентів.**
 
 | Компонент | Шар | Роль |
 |---|---|---|
-| Middleware pipeline | Inbound | `TracingMiddleware` створює span OpenTelemetry; `ErrorMiddleware` перетворює помилки на єдину схему `Problem` (RFC 9457) без стеку викликів; `RateLimitMiddleware` рахує запити в Redis за `user_id` ([SRS-NFR-SEC-04](srs.md#srs-nfr-sec-04)); `JWTAuthenticator` перевіряє підпис ES256, `exp`, `aud`, `iss` ([SRS-NFR-SEC-01](srs.md#srs-nfr-sec-01)) |
-| RoleGuard + AccessPolicy | Inbound / Core | `RoleGuard` обмежує маршрути за роллю ([SRS-FUN-12](srs.md#srs-fun-12)); `AccessPolicy` перевіряє, що об'єкт належить користувачу або групі тренера, і повертає `404` для чужих об'єктів ([SRS-NFR-SEC-02](srs.md#srs-nfr-sec-02)) |
-| Controllers | Inbound | Декодують і валідують DTO (`Validatable`: діапазони, довжини, формат UUID), відхиляють невідомі поля, викликають сервіси; до бази даних напряму не звертаються |
-| IdentityService | Core | Перевірка identity token Apple, створення користувача, видача та ротація токенів з виявленням повторного використання refresh-токена ([SRS-FUN-10, 11](srs.md#srs-fun-10)) |
-| CoachingService | Core | Групи, коди запрошення, призначення планів, зведення для тренера ([SRS-FUN-13…16](srs.md#srs-fun-13)) |
-| SyncService | Core | Перевіряє `Idempotency-Key`, зберігає пакет сесій однією транзакцією, кешує відповідь ([SRS-FUN-17](srs.md#srs-fun-17)) |
-| AnalysisService | Core | Видає pre-signed URL ([SRS-FUN-18](srs.md#srs-fun-18)); після підтвердження перевіряє наявність і розмір об'єкта та записує завдання й подію outbox в одній транзакції ([SRS-FUN-19](srs.md#srs-fun-19), [ADR-003](adr/0003-async-processing.md)) |
-| Repository ports | Core | Протоколи `UserRepository`, `CoachingRepository`, `SessionRepository`, `AnalysisRepository`, `OutboxRepository`, `IdempotencyStore`, `ObjectStorage`; сервіси залежать лише від них (Dependency Inversion) |
-| Fluent repositories | Outbound | Реалізації портів на Fluent / PostgreSQL з параметризованими запитами |
-| Infrastructure adapters | Outbound | Redis (ідемпотентність, лічильники), підписування S3-посилань, кешований JWKS Apple |
-| OutboxRelay | Outbound | Кожні 500 мс вибирає непубліковані події (`FOR UPDATE SKIP LOCKED`), публікує їх у Redis Stream і позначає опублікованими |
+| Middleware pipeline | Inbound | Присвоює `X-Request-Id`, створює span OpenTelemetry; `ErrorMiddleware` перетворює помилки на єдину схему `Error` (`code`, `message`, `requestId`, `details`) без стеку викликів; `RateLimitMiddleware` рахує запити в Redis за `user_id`, без Redis — у пам'яті процесу (лише один екземпляр) ([SRS-NFR-SEC-04](srs.md#srs-nfr-sec-04)); `JWTAuthenticator` перевіряє підпис HS256, `exp`, `aud`, `iss` ([SRS-NFR-SEC-01](srs.md#srs-nfr-sec-01)) |
+| RoleGuard | Inbound | Обмежує групи маршрутів за роллю: `/v1/coach/*`, `/v1/plans/*` — тренер, `/v1/admin/*` — адміністратор ([SRS-FUN-12](srs.md#srs-fun-12)) |
+| Controllers | Inbound | Декодують і валідують DTO (`Validatable`: діапазони, довжини, формат UUID), викликають сервіси; поля `user_id`, `coachId`, `status` з тіла запиту не приймаються (захист від mass assignment); `PATCH /v1/me` дозволяє лише ролі `athlete` / `coach`, роль `admin` призначає тільки адміністратор |
+| AuthService | Core | Перевірка identity token Apple (JWKS, `iss`, `aud`, `exp`, `nonce`), створення користувача з роллю `athlete`, видача та ротація токенів з виявленням повторного використання refresh-токена ([SRS-FUN-10, 11](srs.md#srs-fun-10)) |
+| CoachingService | Core | Коди запрошення, зв'язки тренер–спортсмен, плани зі спільного `SessionBuilder`, призначення ([SRS-FUN-13…16](srs.md#srs-fun-13)) |
+| SyncService | Core | Ідемпотентний `PUT` записів за ревізією та `contentHash` ([SRS-FUN-17](srs.md#srs-fun-17), [алгоритм 2.8.3](#283-алгоритм-ідемпотентної-синхронізації-запису)) |
+| PoseTrackService | Core | Видає pre-signed URL ([SRS-FUN-18](srs.md#srs-fun-18)); після підтвердження перевіряє наявність і розмір об'єкта та в одній транзакції змінює статус треку й створює завдання ([SRS-FUN-19](srs.md#srs-fun-19), [ADR-003](adr/0003-async-processing.md)) |
+| FeedbackService | Core | Формує промпт лише з агрегованих метрик, перевіряє ліміт запитів і витрат, повертає збережений фідбек для того самого об'єкта й мови ([SRS-FUN-21](srs.md#srs-fun-21)) |
+| Порти | Core | Протоколи зовнішніх залежностей; сервіси не знають конкретного сховища, провайдера LLM чи реалізації лімітера (Dependency Inversion) |
+| Fluent models | Outbound | Моделі, міграції та параметризовані запити; кожен запит до ресурсу користувача фільтрується за `user_id` або активним зв'язком ([SRS-NFR-SEC-02](srs.md#srs-nfr-sec-02)) |
+| Infrastructure adapters | Outbound | Підписування S3-посилань (SigV4), провайдер Anthropic і локальний `rules` без мережі, лімітер на Redis, кешований JWKS Apple |
 
-Залежності спрямовані всередину: Controllers → Services → Ports ← Repositories / Adapters. Сервіси реєструються в контейнері залежностей Vapor (`app.services`) і в тестах замінюються фіктивними реалізаціями портів.
+Залежності спрямовані всередину: Controllers → Services → Ports ← Adapters. Сервіси реєструються в контейнері залежностей Vapor (`app.storage`) і в тестах замінюються фіктивними реалізаціями портів (наприклад, `RulesProvider` замість LLM, SQLite у пам'яті замість PostgreSQL).
+
+## 2.5. Специфікація API-контрактів
+
+Контракт описано у форматі OpenAPI 3.0.3 (Contract-first): файл [api/openapi.yaml](api/openapi.yaml) є джерелом правди, обробники пишуться під нього, а CI валідує файл на кожному коміті. Контракт містить 42 операції в 11 групах і пройшов перевірку `openapi-spec-validator`.
+
+**Загальні угоди контракту.**
+
+| Аспект | Рішення |
+|---|---|
+| Версіонування | Префікс `/v1`; зміни в межах версії — лише додавання полів і операцій |
+| Автентифікація | `securitySchemes.bearerAuth`: JWT HS256, 15 хв, заявки `sub`, `role`, `iss`, `aud`, `iat`, `exp`, `jti`; публічні операції позначено `security: []` |
+| Формат помилок | Єдина схема `Error` з машинним кодом (`ErrorCode`, 17 значень), повідомленням, `requestId` і списком `details` для помилок валідації |
+| Пагінація | Курсорна: `limit` (1–100, за замовчуванням 20) і непрозорий `cursor`; відповідь `{ items, nextCursor }` |
+| Ідемпотентність | Записи синхронізації — `PUT` за ідентифікатором клієнта; `POST` з побічними ефектами приймають `Idempotency-Key` (24 год); той самий ключ з іншим тілом — `422 idempotency_key_reused` |
+| Кешування контенту | `ETag` від SHA-256 канонічного JSON каталогу, `If-None-Match` → `304`, `Cache-Control: public, max-age=60` |
+| Обмеження | `429 rate_limited` / `budget_exceeded` із `Retry-After`; `413 payload_too_large` для треку понад 8 МБ |
+
+**Коди відповідей.**
+
+| Код | Значення в контракті |
+|---|---|
+| 200 / 201 / 202 / 204 | Успіх; `201` — створено, `202` — завдання поставлено в чергу, `204` — без тіла |
+| 304 | Контент не змінився (`If-None-Match`) |
+| 400 | Некоректний запит або помилка валідації (`validation_failed` з `details`) |
+| 401 | Немає токена, токен недійсний або прострочений (`token_expired`, `token_reused`) |
+| 403 | Роль не дозволяє дію |
+| 404 | Об'єкт не існує або не належить користувачу (існування не розкривається) |
+| 409 | Конфлікт стану: `sync_conflict` із серверною копією запису, повторний зв'язок |
+| 413 | Заявлений розмір треку перевищує ліміт |
+| 422 | Семантично неприпустимий запит: об'єкт відсутній у сховищі (`upload_missing`), повторне використання ключа ідемпотентності |
+| 429 | Перевищено ліміт запитів або витрат |
+| 503 | Залежність недоступна (`provider_unavailable`, `/readyz`) |
+
+**Основні ресурси.**
+
+| Група | Операції | Призначення |
+|---|---|---|
+| auth | `POST /v1/auth/apple`, `/refresh`, `/logout` | Вхід через Apple, ротація та відкликання токенів |
+| me | `GET`, `PATCH`, `DELETE /v1/me` | Профіль, вибір ролі, видалення акаунта |
+| links | `POST /v1/coach/invites`, `GET`/`POST /v1/links`, `DELETE /v1/links/{id}`, `GET /v1/athletes/{id}/workouts` | Запрошення, зв'язки, перегляд тренувань спортсмена тренером |
+| plans, assignments | `GET`/`POST /v1/plans`, `POST /v1/plans/{id}/assignments`, `GET /v1/assignments`, `POST /v1/assignments/{id}/completion` | Плани тренера, призначення та їх виконання |
+| sync | `GET /v1/workouts`, `PUT /v1/workouts/{id}`, `GET`/`PUT /v1/video-analyses/{id}` | Двобічна синхронізація історії та результатів аналізу |
+| pose-tracks | `POST /v1/pose-tracks`, `POST /v1/pose-tracks/{id}/complete`, `GET /v1/pose-tracks/{id}` | Трикрокове вивантаження треку та статус аналізу |
+| feedback | `POST /v1/feedback`, `GET /v1/feedback/{id}` | LLM-фідбек за метриками |
+| content | `GET /v1/content/manifest`, `/categories`, `/programs`, `/drills` | Публічний каталог з ETag |
+| admin, ops | `GET`/`PATCH /v1/admin/users`, `/healthz`, `/readyz`, `/metrics` | Адміністрування, перевірки стану, метрики |
+
+Приклад запиту реєстрації треку пози (крок 1 з 3):
+
+```http
+POST /v1/pose-tracks HTTP/1.1
+Authorization: Bearer eyJhbGciOiJIUzI1NiJ9...
+Idempotency-Key: 6f1c2a9e-3b7d-4c1e-9a55-0d2f8b1e7c40
+Content-Type: application/json
+
+{ "id": "0b8f…", "kind": "smash", "hand": "right", "focalPixels": 1450.5,
+  "byteSize": 412398, "sha256": "9c1e…" }
+```
+
+Відповідь `201` містить трек зі статусом `awaiting_upload` і об'єкт `upload` (`url`, `method: PUT`, `headers`, `expiresAt`). Клієнт вивантажує файл безпосередньо в сховище (крок 2) і підтверджує вивантаження (крок 3), після чого отримує `202` зі статусом `queued`.
+
+## 2.7. Проєктування моделі даних
+
+Логічну модель серверної бази даних наведено на ER-діаграмі. Модель відповідає схемам контракту; фізична схема створюється міграціями Fluent. Записи синхронізації зберігаються як `jsonb` у тому самому форматі `Codable`, що й у файлах застосунку: сервер не дублює структуру записів тренування реляційними таблицями, а індексує лише поля, за якими виконуються вибірки.
+
+**Рис. 2.4.** Ідентичність і взаємодія тренер–спортсмен (`WORKOUTS` показано скорочено, повністю — на рис. 2.5).
+
+```mermaid
+erDiagram
+    USERS ||--o{ REFRESH_TOKENS : "має"
+    USERS ||--o{ INVITES : "створює (тренер)"
+    USERS ||--o{ COACH_LINKS : "тренер"
+    USERS ||--o{ COACH_LINKS : "спортсмен"
+    USERS ||--o{ PLANS : "складає (тренер)"
+    PLANS ||--o{ ASSIGNMENTS : "призначається"
+    USERS ||--o{ ASSIGNMENTS : "виконує (спортсмен)"
+    WORKOUTS |o--o{ ASSIGNMENTS : "підтверджує"
+
+    USERS {
+        uuid id PK
+        text apple_sub UK "sub з Apple identity token"
+        text role "athlete | coach | admin"
+        text display_name "до 80 символів"
+        text locale "en | uk"
+        bool disabled
+        timestamptz created_at
+    }
+    REFRESH_TOKENS {
+        uuid id PK
+        uuid user_id FK
+        text token_hash UK "SHA-256, hex"
+        uuid family_id "ланцюжок ротації"
+        timestamptz expires_at
+        timestamptz used_at
+        timestamptz revoked_at
+    }
+    INVITES {
+        text code PK "8 символів"
+        uuid coach_id FK
+        timestamptz expires_at "+7 днів"
+        timestamptz used_at
+    }
+    COACH_LINKS {
+        uuid id PK
+        uuid coach_id FK
+        uuid athlete_id FK
+        text status "active | revoked"
+        timestamptz created_at
+    }
+    PLANS {
+        uuid id PK
+        uuid coach_id FK
+        text title "1-120 символів"
+        jsonb plan "SessionPlan"
+        int total_minutes
+        text content_version
+        timestamptz created_at
+    }
+    ASSIGNMENTS {
+        uuid id PK
+        uuid plan_id FK
+        uuid athlete_id FK
+        uuid workout_id FK "nullable"
+        text status "assigned | completed"
+        timestamptz due_at
+        text note
+        smallint rating "1-5"
+        text comment
+        timestamptz completed_at
+    }
+    WORKOUTS {
+        uuid id PK
+        uuid user_id FK
+    }
+```
+
+**Рис. 2.5.** Синхронізація, аналіз треків і фідбек (`USERS` показано скорочено).
+
+```mermaid
+erDiagram
+    USERS ||--o{ WORKOUTS : "синхронізує"
+    USERS ||--o{ VIDEO_ANALYSES : "синхронізує"
+    USERS ||--o{ POSE_TRACKS : "вивантажує"
+    VIDEO_ANALYSES |o--o| POSE_TRACKS : "має трек"
+    POSE_TRACKS ||--o| ANALYSIS_JOBS : "аналізується"
+    USERS ||--o{ FEEDBACK : "отримує"
+    USERS ||--o{ LLM_USAGE : "витрачає"
+    USERS ||--o{ IDEMPOTENCY_KEYS : "надсилає"
+
+    USERS {
+        uuid id PK
+        text role
+    }
+    WORKOUTS {
+        uuid id PK "генерує клієнт"
+        uuid user_id FK
+        int revision
+        text content_hash "SHA-256"
+        jsonb record "WorkoutRecord"
+        timestamptz server_updated_at
+    }
+    VIDEO_ANALYSES {
+        uuid id PK "генерує клієнт"
+        uuid user_id FK
+        int revision
+        text content_hash
+        jsonb record "VideoAnalysisRecord"
+        timestamptz server_updated_at
+    }
+    POSE_TRACKS {
+        uuid id PK "генерує клієнт"
+        uuid user_id FK
+        uuid analysis_id FK "nullable"
+        text kind
+        text hand
+        float focal_pixels
+        int byte_size "до 8 МБ"
+        text sha256
+        text object_key
+        text status "awaiting_upload ... failed"
+        jsonb result "VideoAnalysisResult"
+        timestamptz created_at
+    }
+    ANALYSIS_JOBS {
+        uuid id PK
+        uuid track_id FK,UK
+        text status "queued | processing | done | failed"
+        int attempts
+        timestamptz next_attempt_at
+        timestamptz locked_at
+        text last_error
+        timestamptz finished_at
+    }
+    FEEDBACK {
+        uuid id PK
+        uuid user_id FK
+        text subject_type "video_analysis | workout"
+        uuid subject_id
+        text locale
+        text text
+        text provider
+        timestamptz created_at
+    }
+    LLM_USAGE {
+        uuid id PK
+        uuid user_id FK
+        int input_tokens
+        int output_tokens
+        bigint cost_micros "1 USD = 10^6"
+        timestamptz created_at
+    }
+    IDEMPOTENCY_KEYS {
+        uuid user_id PK,FK
+        text key PK
+        text request_hash
+        int status_code
+        jsonb response_body
+        timestamptz created_at "TTL 24 год"
+    }
+```
+
+**Специфікація обмежень та індексів.**
+
+| Таблиця | Обмеження | Індекси | Призначення індексу |
+|---|---|---|---|
+| `users` | `UNIQUE (apple_sub)`; `CHECK (role IN ('athlete','coach','admin'))` | унікальний `apple_sub` | Пошук користувача під час входу |
+| `refresh_tokens` | `UNIQUE (token_hash)`; `ON DELETE CASCADE` від `users` | `token_hash`; `family_id` | Перевірка токена; відкликання всього ланцюжка |
+| `coach_links` | `UNIQUE (coach_id, athlete_id)`; `CHECK (coach_id <> athlete_id)` | `(athlete_id, status)` | Перевірка доступу тренера до даних спортсмена |
+| `plans` | `ON DELETE CASCADE` від `users` | `(coach_id, created_at DESC)` | Список планів тренера з курсорною пагінацією |
+| `assignments` | `UNIQUE (plan_id, athlete_id)`; `CHECK (rating BETWEEN 1 AND 5)` | `(athlete_id, status)` | Список домашніх завдань спортсмена |
+| `workouts`, `video_analyses` | `PRIMARY KEY (id)`; `CHECK (revision >= 1)` | `(user_id, server_updated_at, id)` | Інкрементна вибірка `updatedSince` і стабільний курсор |
+| `pose_tracks` | `CHECK (byte_size BETWEEN 16 AND 8388608)` | `(user_id, created_at)` | Список треків користувача |
+| `analysis_jobs` | `UNIQUE (track_id)` | частковий `(next_attempt_at) WHERE status = 'queued'` | Вибірка готового завдання worker без сканування завершених |
+| `feedback` | `UNIQUE (user_id, subject_type, subject_id, locale)` | унікальний індекс | Повернення збереженого фідбеку без повторного виклику LLM |
+| `llm_usage` | — | `(user_id, created_at)`; `(created_at)` | Сума витрат за місяць на користувача та за добу глобально |
+| `idempotency_keys` | `PRIMARY KEY (user_id, key)` | `(created_at)` | Видалення ключів, старших за 24 год |
+
+Видалення акаунта ([SRS-FUN-22](srs.md#srs-fun-22)) виконується каскадно (`ON DELETE CASCADE` від `users`), а об'єкти треків видаляються зі сховища за списком `object_key` до видалення рядків.
+
+## 2.8. Алгоритми роботи критичних вузлів
+
+Нижче формалізовано три алгоритми, від яких залежить коректність метрик і даних: детекція ударів, підрахунок повторень і ідемпотентна синхронізація запису. Позначення: `:=` — присвоєння, `AND`, `OR`, `NOT` — логічні операції, `v[i]` — значення ряду в кадрі `i`, `t[i]` — час кадру в секундах.
+
+### 2.8.1. Алгоритм детекції ударів за треком пози
+
+Вхід: трек пози з `N` кадрів, ударна рука. Вихід: список ударів з моментом контакту, піковою швидкістю зап'ястя, кутом ліктя та висотою зап'ястя над головою. Швидкість вимірюється в довжинах торса за секунду, що робить пороги незалежними від відстані до камери. Параметри налаштовано на еталонних відео 240 fps (12 з 12 ударів): вікно швидкості ±15 мс, поріг `floor = 6` (≈ 3 м/с), `relative = 0,45` від максимуму, `maxPlausible = 45` (≈ 23 м/с), мінімальний інтервал між ударами `minGap = 1,0` с.
+
+```mermaid
+flowchart TD
+    A(["Початок: трек пози, рука"]) --> B["x[i], y[i] := медіанний фільтр координат зап'ястя"]
+    B --> C["s[i] := |p(t[i]+0,015) − p(t[i]−0,015)| / Δt"]
+    C --> D["T[i] := середня довжина торса за ±1,5 с"]
+    D --> E{"T[i] > 5 px AND s[i] / T[i] ≤ maxPlausible?"}
+    E -- Так --> F["v[i] := s[i] / T[i]"]
+    E -- Ні --> G["v[i] := ∅ (збій трекінгу)"]
+    F --> H["θ := max(floor, relative · max(v))"]
+    G --> H
+    H --> I["P := локальні максимуми v[i] ≥ θ з інтервалом ≥ 0,2 с"]
+    I --> J["k := 1; S := ∅"]
+    J --> K{"k ≤ |P|?"}
+    K -- Так --> L{"S ≠ ∅ AND t[P[k]] − t[last(S)] #lt; minGap?"}
+    L -- Так --> M["додати P[k] до останньої групи S"]
+    L -- Ні --> N["створити нову групу S з P[k]"]
+    M --> O["k := k + 1"]
+    N --> O
+    O --> K
+    K -- Ні --> Q["для кожної групи g: C := {i ∈ g : v[i] ≥ 0,85 · max v[g]}"]
+    Q --> R["контакт := argmax висоти зап'ястя над головою серед C"]
+    R --> S2["обчислити кут ліктя, inAir := ∃ стрибок: takeoff ≤ t ≤ landing"]
+    S2 --> Z(["Кінець: список ударів"])
+```
+
+Групування піків вирішує проблему кількох максимумів швидкості в одному ударі (замах, контакт, проводка): з кандидатів, що мають ≥ 85 % найбільшої швидкості групи, контактом вважається кадр з найвищою позицією зап'ястя. Для економії обчислень алгоритм виконується двічі: оглядовий прохід на 60 fps із послабленими порогами (`floor = 3`, `relative = 0,3`) знаходить вікна, детальний прохід на повній частоті кадрів працює лише в цих вікнах.
+
+### 2.8.2. Алгоритм підрахунку повторень з гістерезисом
+
+Вхід: потік кадрів із кутом колінного суглоба `a[i]` (кут «стегно–коліно–гомілка»). Вихід: лічильник повторень. Два пороги (`θ_down = 110°`, `θ_up = 150°`) утворюють гістерезис: коливання кута біля одного значення не дає подвійного рахунку. Пороги налаштовано для Apple Vision 2D і не переносяться на інші рушії.
+
+```mermaid
+flowchart TD
+    A(["Кадр i: t[i], a[i]"]) --> B["W := W \ {j : t[i] − t[j] > 0,12 с}"]
+    B --> C{"a[i] визначено?"}
+    C -- Ні --> R0(["Повернути false"])
+    C -- Так --> D["W := W ∪ {(t[i], a[i])}; ā := середнє a в W"]
+    D --> E{"NOT down AND ā #lt; θ_down?"}
+    E -- Так --> F["down := true; t₀ := t[i]"]
+    F --> R0
+    E -- Ні --> G{"down AND ā > θ_up?"}
+    G -- Ні --> R0
+    G -- Так --> H["down := false"]
+    H --> I{"t[i] − t₀ ≥ 0,2 с?"}
+    I -- Ні --> R0
+    I -- Так --> J["count := count + 1"]
+    J --> R1(["Повернути true"])
+```
+
+Ковзне середнє за 0,12 с прибирає одиночні збої оцінки пози, а мінімальна тривалість нижньої фази 0,2 с відкидає шум, що лише на мить перетинає нижній поріг. Для вправ на кожну ногу (`countsBothSides`) цільова кількість подвоюється. Коректність перевіряється на еталонних відео IMG_4575–4577 (по 4 повторення) утилітою `spike/rep_check`.
+
+### 2.8.3. Алгоритм ідемпотентної синхронізації запису
+
+Вхід: `PUT /v1/workouts/{id}` з ревізією `r` і записом `rec` від користувача `u`. Вихід: `201`, `200` або `409` з серверною копією. Ідентифікатор генерує клієнт, тому повторне надсилання того самого запису після обриву з'єднання не створює дублікат.
+
+```mermaid
+flowchart TD
+    A(["PUT id, r, rec від u"]) --> B["h := SHA-256(канонічний JSON rec)"]
+    B --> C["BEGIN; s := SELECT … WHERE id = :id FOR UPDATE"]
+    C --> D{"s = ∅?"}
+    D -- Так --> E["INSERT (id, u, r, h, rec, now())"] --> E1(["COMMIT; 201 Created"])
+    D -- Ні --> F{"s.user_id ≠ u?"}
+    F -- Так --> F1(["ROLLBACK; 404 Not Found"])
+    F -- Ні --> G{"r > s.revision?"}
+    G -- Так --> H["UPDATE revision := r, content_hash := h, record := rec, server_updated_at := now()"] --> H1(["COMMIT; 200 OK"])
+    G -- Ні --> I{"r = s.revision AND h = s.content_hash?"}
+    I -- Так --> I1(["COMMIT; 200 OK (повтор, без змін)"])
+    I -- Ні --> J(["ROLLBACK; 409 sync_conflict + серверна копія s"])
+```
+
+Клієнт обробляє відповіді так: `200`/`201` — запис позначається синхронізованим; `409` — клієнт замінює локальну копію серверною; помилка мережі, `429` або `5xx` — повтор із затримкою `d(n) = min(2^(n−1), 16)` с для спроби `n = 1…5` ([SRS-NFR-REL-03](srs.md#srs-nfr-rel-03)), з урахуванням `Retry-After`. Чужий запис з тим самим `id` повертає `404`, а не `409`, щоб не розкривати факт існування об'єкта ([SRS-NFR-SEC-02](srs.md#srs-nfr-sec-02)).
+
+## 2.9. Аудит інтеграційної цілісності
+
+Перевірено узгодженість чотирьох артефактів: SRS, діаграм C4, ER-моделі та контракту OpenAPI. Метод — зіставлення ідентифікаторів вимог з операціями контракту, сутностей ER-моделі зі схемами контракту і контейнерів C4 із сервісами розгортання; синтаксис контракту перевірено `openapi-spec-validator` (результат: OK).
+
+| № | Перевірка | Результат | Дія |
+|---|---|---|---|
+| 1 | Кожна серверна функціональна вимога SRS-FUN-10…22 має операцію в контракті | Виконано для 12 з 13; для SRS-FUN-23 (експорт даних у JSON) операції немає | Додати `GET /v1/me/export` у контракт і реалізацію (етап 6) |
+| 2 | Кожна сутність ER-моделі має схему в контракті або є службовою | Виконано: `refresh_tokens`, `invites`, `llm_usage`, `idempotency_keys` — службові таблиці без прямого представлення в API | — |
+| 3 | Стан треку в ER-моделі та контракті збігається | Виконано: `awaiting_upload → queued → processing → done / failed` | — |
+| 4 | Ліміт загальної частоти запитів (SRS-NFR-SEC-04, 100 запитів/хв) відображено в контракті | Не виконано: `429` описано лише для входу та фідбеку | Додати `429` до решти автентифікованих операцій |
+| 5 | Відповіді `5xx` задокументовано | Частково: `503` — для фідбеку і `/readyz`; загальну `500 internal` не описано | Додати спільну відповідь `InternalError` до всіх операцій |
+| 6 | Межі розміру узгоджені між проксі, контрактом і SRS | Виконано: тіло запиту до API ≤ 10 МБ (проксі), трек ≤ 8 МБ (`byteSize`, `413`), SRS-NFR-DATA-01 оновлено | — |
+| 7 | Захист від IDOR відображено в контракті | Виконано: операції з ідентифікатором у шляху повертають `404` для чужих об'єктів | — |
+| 8 | Контейнери C4 відповідають сервісам розгортання | Виконано: nginx, API, worker, PostgreSQL, Redis, MinIO, профіль `observability` | — |
+| 9 | Ендпоінт `/metrics` не доступний ззовні | Вимога до конфігурації проксі; у контракті позначено `security: []` | Перевірити конфігурацію nginx на етапі 7 |
+| 10 | Рішення ADR відображено в C4 та SRS | Виконано після перегляду ADR-003: черга `analysis_jobs` у PostgreSQL замість Redis Streams | — |
+
+Виявлені розбіжності 1, 4 і 5 передано в беклог серверної частини; вони не змінюють структуру моделі даних і не потребують перегляду архітектурних рішень.
