@@ -30,11 +30,11 @@
 | Артефакт | Тип | Статус | Розміщення |
 |---|---|---|---|
 | Thesis Proposal | Пропозиція теми | Done | `docs/proposal.md` |
-| Вступ (науковий апарат) | Розділ ПЗ | To Do | `docs/0_intro.md` |
-| Розділ 1. Аналіз предметної області | Розділ ПЗ | To Do | `docs/1_analysis.md`, `F2_Diploma_Chapter1_Скурт.docx` |
-| SRS (ISO/IEC/IEEE 29148) | Специфікація | To Do | `docs/srs.md` |
-| Розділ 2. Проєктування | Розділ ПЗ | To Do | `docs/2_design.md`, `F2_Diploma_Chapters1-2_Скурт.docx` |
-| ADR | Архітектурні рішення | To Do | `docs/adr/` |
+| Вступ (науковий апарат) | Розділ ПЗ | Done | `docs/0_intro.md` |
+| Розділ 1. Аналіз предметної області | Розділ ПЗ | Done | `docs/1_analysis.md`, `F2_Diploma_Chapter1_Скурт.docx` |
+| SRS (ISO/IEC/IEEE 29148) | Специфікація | Done | `docs/srs.md` |
+| Розділ 2. Проєктування | Розділ ПЗ | In Progress | `docs/2_design.md`, `F2_Diploma_Chapters1-2_Скурт.docx` |
+| ADR | Архітектурні рішення | Done | `docs/adr/` |
 | API-контракт | OpenAPI 3.0 | To Do | `docs/api/openapi.yaml` |
 | Розділ 3. Реалізація | Розділ ПЗ | To Do | `docs/3_implementation.md` |
 | Наукова стаття / тези | Апробація | To Do | — |
